@@ -1,0 +1,243 @@
+================================================================================
+  TEST QUESTIONS — SET 2 (fincore_db + confluence_page_content2.md)
+  Context-Aware SQL Generator — Evaluation Suite
+================================================================================
+
+Each question is a natural-language prompt you would type into the application.
+The agent must consult Confluence business definitions AND the fincore_db schema
+to produce a correct SQL query.
+
+Questions are tagged: [EASY] [MEDIUM] [HARD]
+Expected behaviour notes are included for manual evaluation.
+
+--------------------------------------------------------------------------------
+ EASY — Single table, straightforward filters
+--------------------------------------------------------------------------------
+
+Q1 [EASY]
+"List all products on the FinCore platform."
+
+  Expected: SELECT code, name, description FROM products.
+  Validates: Basic read from products table.
+
+Q2 [EASY]
+"Show me all customers with an active account."
+
+  Expected: SELECT from customers WHERE account_status = 'active'.
+  Validates: §1.3 Customer Lifecycle States.
+
+Q3 [EASY]
+"Which customers are pending KYC verification?"
+
+  Expected: SELECT from customers WHERE account_status = 'pending_kyc'.
+  Validates: Agent maps "pending KYC" → 'pending_kyc' status.
+
+Q4 [EASY]
+"List all customers acquired through partner referrals."
+
+  Expected: SELECT from customers WHERE acquisition_channel = 'partner_referral'.
+  Validates: §1.4 Acquisition Channel definition.
+
+Q5 [EASY]
+"Show me all overdue invoices."
+
+  Expected: SELECT from invoices WHERE status = 'overdue'
+            OR (due_date < CURDATE() AND status NOT IN ('paid','void')).
+  Validates: §6.2 Invoice Status — overdue definition.
+
+--------------------------------------------------------------------------------
+ MEDIUM — Multi-table joins, business logic filters
+--------------------------------------------------------------------------------
+
+Q6 [MEDIUM]
+"What products does Meridian Bank use?"
+
+  Expected: JOIN customers → customer_product_subscriptions → products
+            WHERE customers.company_name = 'Meridian Bank'
+            AND cps.status = 'active'.
+  Validates: §2.1 — "what products a customer uses" rule.
+
+Q7 [MEDIUM]
+"What is the total platform MRR right now?"
+
+  Expected: SUM(cps.mrr) FROM customer_product_subscriptions cps
+            JOIN customers c ON c.id = cps.customer_id
+            WHERE cps.status = 'active'
+            AND cps.end_date >= CURDATE()
+            AND (cps.trial_end IS NULL OR cps.trial_end < CURDATE())
+            AND c.account_status NOT IN ('churned','pending_kyc').
+  Validates: §3.3 — full MRR calculation with all four conditions.
+
+Q8 [MEDIUM]
+"How much has Quantum Ventures paid in total?"
+
+  Expected: JOIN customers → invoices → payments
+            WHERE payment_status = 'settled'
+            AND customer company_name = 'Quantum Ventures'.
+            SUM(amount).
+  Validates: §5.4 — "how much has customer X paid" rule.
+
+Q9 [MEDIUM]
+"Show me all enterprise customers, including custom-tier accounts."
+
+  Expected: JOIN customers → cps → plans
+            WHERE plans.tier IN ('enterprise','custom')
+            AND cps.status = 'active'.
+  Validates: §2.2 — custom tier MUST be included with enterprise.
+
+Q10 [MEDIUM]
+"Which subscriptions are currently over their API call limit?"
+
+  Expected: SELECT from customer_product_subscriptions
+            WHERE api_calls_used > api_calls_limit.
+  Validates: §2.3 — Over-Limit State definition.
+
+Q11 [MEDIUM]
+"List all customers who have failed payments in the last 30 days."
+
+  Expected: JOIN customers → invoices → payments
+            WHERE payment_status = 'failed'
+            AND attempted_at >= DATE_SUB(NOW(), INTERVAL 30 DAY).
+  Validates: Payment status filtering with date range.
+
+Q12 [MEDIUM]
+"Show me the MRR breakdown by product."
+
+  Expected: JOIN cps → products, SUM(mrr) GROUP BY products.name/code
+            WITH full active subscription filters.
+  Validates: §3.4 — cross-product MRR attribution.
+
+Q13 [MEDIUM]
+"Which customers have seat overage on any product?"
+
+  Expected: JOIN cps → plans
+            WHERE cps.seats_used > plans.max_seats.
+  Validates: §4.3 Seat Overage definition.
+
+--------------------------------------------------------------------------------
+ HARD — Complex business logic, multi-join, edge cases
+--------------------------------------------------------------------------------
+
+Q14 [HARD]
+"Identify all at-risk customers — those with failed payments in the last
+ 30 days and no successful payments in the same period."
+
+  Expected: Complex subquery per §5.5:
+            Customers with failed payments in 30 days
+            AND NOT IN customers with settled payments in 30 days
+            AND account_status = 'active'.
+  Validates: §5.5 At-Risk Customer — full three-condition definition.
+
+Q15 [HARD]
+"Which customers subscribe to both the PAYMENTS and RISK products?
+ Show their combined MRR."
+
+  Expected: Self-join or GROUP BY with HAVING COUNT(DISTINCT product) = 2
+            on cps joined to products, filtered for active subscriptions
+            with codes 'PAYMENTS' and 'RISK'.
+  Validates: §8.1 — multi-product subscription scenario.
+
+Q16 [HARD]
+"Find all multi-product customers and their total MRR across all products."
+
+  Expected: GROUP BY customer_id
+            HAVING COUNT(DISTINCT product_id) >= 2
+            FROM active subscriptions,
+            SUM(mrr).
+  Validates: §1.2 Multi-Product Customer segment definition.
+
+Q17 [HARD]
+"Show me the net revenue for each customer — gross settled payments minus
+ refunded amounts."
+
+  Expected: Per-customer:
+            SUM(CASE WHEN payment_status='settled' THEN amount END) as gross,
+            SUM(CASE WHEN payment_status='refunded' THEN amount END) as refunded,
+            gross - refunded as net_revenue.
+            Joined through customers → invoices → payments.
+  Validates: §5.4 — net revenue calculation with explicit refund subtraction.
+
+Q18 [HARD]
+"Which customers cancelled one product but are still active on another?
+ Show the cancelled product and the active product for each."
+
+  Expected: Self-join on cps:
+            One row with status = 'cancelled' joined to another with status = 'active'
+            for the same customer_id. Join to products for names.
+  Validates: §8.3 — partial/product-level churn scenario.
+
+Q19 [HARD]
+"What products did Silverline Corp use before they churned? Show total
+ payments made across their entire history."
+
+  Expected: Query cps WITHOUT status = 'active' filter for churned customer
+            JOIN products for product names.
+            JOIN invoices → payments for total settled amount.
+  Validates: §8.4 — historical data for churned customers must not filter on active.
+
+Q20 [HARD]
+"Identify high-value customers — those who have paid more than $50,000
+ in settled payments over the last 12 months. Show which products they use."
+
+  Expected: SUM(payments.amount) WHERE payment_status = 'settled'
+            AND attempted_at >= DATE_SUB(NOW(), INTERVAL 12 MONTH)
+            GROUP BY customer HAVING SUM > 50000.
+            Then join to cps → products for active product list.
+  Validates: §1.2 High-Value Customer segment + product usage.
+
+Q21 [HARD]
+"Show me champion customers — high-value AND multi-product. Include their
+ total payments, number of products, and combined MRR."
+
+  Expected: Intersection of:
+            - SUM(settled payments) > 50000 in last 12 months
+            - COUNT(DISTINCT active product_id) >= 2
+            With MRR sum and product count.
+  Validates: §1.2 Champion Customer = High-Value ∩ Multi-Product.
+
+Q22 [HARD]
+"For each customer, show: account status, number of active products,
+ total MRR, total settled payments, number of overdue invoices, and
+ whether they are at-risk. Sort by total MRR descending."
+
+  Expected: Full-spectrum aggregation query:
+            - Active product count from cps
+            - MRR sum from active cps
+            - Settled payment sum from payments
+            - Overdue invoice count from invoices
+            - At-risk flag based on §5.5 logic
+            All per customer, properly grouped.
+  Validates: End-to-end understanding of almost every business definition.
+
+Q23 [HARD]
+"Show all customers with partially paid invoices. For each, show the
+ invoice amount, how much has been settled, the remaining balance, and
+ which product the invoice is for."
+
+  Expected: invoices WHERE status = 'partially_paid'
+            JOIN payments to SUM settled amounts
+            Calculate remaining = total_amount - settled_sum
+            JOIN cps → products for product name.
+  Validates: §5.1 + §6.2 — invoice vs payment distinction, partial payment.
+
+Q24 [HARD]
+"How many payment retries has Redwood Financial gone through? Show each
+ retry attempt, the result, and the original invoice amount."
+
+  Expected: JOIN customers → invoices → payments → payment_retries
+            WHERE company_name = 'Redwood Financial'.
+  Validates: §5.6 — payment retry diagnosis from payment_retries table.
+
+Q25 [HARD]
+"Compare the average MRR per seat across all four products, but only for
+ active non-trial subscriptions on enterprise or custom tier plans."
+
+  Expected: AVG(mrr / seats_used) grouped by products.code
+            WHERE cps.status = 'active'
+            AND full active filters applied
+            AND plans.tier IN ('enterprise','custom').
+  Validates: Derived metric, multi-table join, tier + product grouping.
+
+================================================================================
+  END OF SET 2
+================================================================================

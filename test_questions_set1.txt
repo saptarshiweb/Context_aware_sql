@@ -1,0 +1,192 @@
+================================================================================
+  TEST QUESTIONS — SET 1 (saas_db + confluence_page_content.md)
+  Context-Aware SQL Generator — Evaluation Suite
+================================================================================
+
+Each question is a natural-language prompt you would type into the application.
+The agent must consult Confluence business definitions AND the saas_db schema
+to produce a correct SQL query.
+
+Questions are tagged: [EASY] [MEDIUM] [HARD]
+Expected behaviour notes are included for manual evaluation.
+
+--------------------------------------------------------------------------------
+ EASY — Single table, straightforward filters
+--------------------------------------------------------------------------------
+
+Q1 [EASY]
+"Show me all active customers."
+
+  Expected: SELECT from customers WHERE account_status = 'active'.
+  Validates: Agent understands §1.2 Active Customer definition.
+
+Q2 [EASY]
+"List all available subscription plans with their monthly price."
+
+  Expected: SELECT name, tier, price_monthly FROM plans.
+  Validates: Basic table read, no joins required.
+
+Q3 [EASY]
+"How many churned customers do we have?"
+
+  Expected: SELECT COUNT(*) FROM customers WHERE account_status = 'cancelled'.
+  Validates: Agent maps "churned" → account_status = 'cancelled' per §1.3.
+
+Q4 [EASY]
+"Show me all users who have never logged in."
+
+  Expected: SELECT from users WHERE last_login_at IS NULL.
+  Validates: NULL handling, §5.2 Dormant User definition.
+
+Q5 [EASY]
+"List all paid orders."
+
+  Expected: SELECT from orders WHERE status = 'paid'.
+  Validates: §4.1 Recognised Revenue — only 'paid' orders count.
+
+--------------------------------------------------------------------------------
+ MEDIUM — Multi-table joins, business logic filters
+--------------------------------------------------------------------------------
+
+Q6 [MEDIUM]
+"Show me all enterprise customers with active subscriptions."
+
+  Expected: JOIN customers → subscriptions → plans
+            WHERE plans.tier = 'enterprise'
+            AND subscriptions.status = 'active'
+            AND subscriptions.end_date >= CURDATE()
+            AND (trial_end IS NULL OR trial_end < CURDATE()).
+  Validates: §1.1 Enterprise Customer + §2.1 Active Subscription (full definition).
+
+Q7 [MEDIUM]
+"What is the total MRR right now?"
+
+  Expected: SUM(mrr) from subscriptions WHERE status = 'active'
+            AND end_date >= CURDATE()
+            AND (trial_end IS NULL OR trial_end < CURDATE()).
+  Validates: §2.4 MRR rules — must exclude trialing, past_due, cancelled, paused.
+
+Q8 [MEDIUM]
+"Which customers have subscriptions that renewed in the last 30 days?"
+
+  Expected: JOIN customers → subscriptions
+            WHERE renewed_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)
+            AND renewed_at IS NOT NULL.
+  Validates: §2.5 Renewal definition.
+
+Q9 [MEDIUM]
+"Show me the net revenue from orders."
+
+  Expected: SUM(amount) WHERE status = 'paid'
+            minus SUM(amount) WHERE status = 'refunded'.
+            Or equivalent CASE-based approach.
+  Validates: §4.2 Net Revenue — refunds must be SUBTRACTED, not excluded.
+
+Q10 [MEDIUM]
+"List all dormant users — active users who haven't logged in for over 30 days."
+
+  Expected: SELECT from users WHERE is_active = 1
+            AND (last_login_at < DATE_SUB(NOW(), INTERVAL 30 DAY)
+                 OR last_login_at IS NULL).
+  Validates: §5.2 Dormant User full definition.
+
+Q11 [MEDIUM]
+"Which subscriptions are currently over their seat limit?"
+
+  Expected: JOIN subscriptions → plans
+            WHERE subscriptions.seats_used > plans.max_seats.
+  Validates: §3.1 Seat Limits — compare against plans.max_seats, not hardcoded.
+
+Q12 [MEDIUM]
+"How many users does each active customer have?"
+
+  Expected: JOIN customers → users, GROUP BY customer, filter active accounts.
+  Validates: Multi-table join with aggregation.
+
+--------------------------------------------------------------------------------
+ HARD — Complex business logic, multi-join, edge cases
+--------------------------------------------------------------------------------
+
+Q13 [HARD]
+"Give me a revenue breakdown by plan tier — total MRR and total paid order
+ revenue for each tier."
+
+  Expected: Two revenue streams joined by tier:
+            1. SUM(mrr) from active subscriptions grouped by plans.tier
+            2. SUM(orders.amount) WHERE status = 'paid', joined through
+               customers → subscriptions → plans, grouped by tier.
+  Validates: Cross-table aggregation, MRR rules, revenue recognition.
+
+Q14 [HARD]
+"Find all lapsed customers — accounts that are active but have no current
+ active subscription."
+
+  Expected: customers WHERE account_status = 'active'
+            AND id NOT IN (
+              SELECT customer_id FROM subscriptions
+              WHERE status = 'active' AND end_date >= CURDATE()
+              AND (trial_end IS NULL OR trial_end < CURDATE())
+            ).
+  Validates: §1.2 Lapsed Customer definition — active account, no subscription.
+
+Q15 [HARD]
+"What is our gross revenue, refunded amount, and net revenue from orders,
+ broken down by customer?"
+
+  Expected: Per-customer breakdown using CASE expressions:
+            SUM(CASE WHEN status='paid' THEN amount END) as gross,
+            SUM(CASE WHEN status='refunded' THEN amount END) as refunded,
+            gross - refunded as net.
+  Validates: §4.2 — all three revenue definitions per customer.
+
+Q16 [HARD]
+"Show me enterprise customers whose seat utilisation is above 80% but below
+ the seat limit, along with the percentage."
+
+  Expected: JOIN subscriptions → plans → customers
+            WHERE plans.tier = 'enterprise'
+            AND seats_used / max_seats > 0.8
+            AND seats_used <= max_seats.
+            Include calculated utilisation %.
+  Validates: Numeric calculation, business-tier filter, seat logic.
+
+Q17 [HARD]
+"Identify customers who are on trial and will convert to paid in the next
+ 7 days, along with the plan they'll be on."
+
+  Expected: JOIN subscriptions → plans → customers
+            WHERE status = 'trialing'
+            AND trial_end BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY).
+  Validates: §2.2 Trial Subscription + date-range logic.
+
+Q18 [HARD]
+"For each customer, show their account status, active subscription count,
+ total MRR, total paid order revenue, and user count — sorted by total
+ MRR descending."
+
+  Expected: Complex multi-join aggregation across customers, subscriptions,
+            orders, and users with proper GROUP BY and correct MRR/revenue
+            filters applied independently.
+  Validates: Full-spectrum query combining nearly all business definitions.
+
+Q19 [HARD]
+"Which customers have past-due subscriptions but have never had a refunded
+ order? Show the customer name, past-due MRR, and days overdue."
+
+  Expected: Subscriptions with status = 'past_due'
+            JOINED to customers
+            WHERE customer NOT IN (SELECT customer_id FROM orders WHERE status = 'refunded')
+            With DATEDIFF for days overdue.
+  Validates: Combining subscription state with order history exclusion.
+
+Q20 [HARD]
+"Compare the average MRR per seat for enterprise vs pro tier subscriptions,
+ only counting active subscriptions."
+
+  Expected: AVG(mrr / seats_used) grouped by tier
+            WITH full active subscription filters.
+  Validates: Derived metric (MRR per seat), tier comparison, proper filtering.
+
+================================================================================
+  END OF SET 1
+================================================================================
